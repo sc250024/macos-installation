@@ -19,15 +19,15 @@ macos-install print-backup-locations [flags]
 ### Options
 
 ```
-  -f, --format string   Table format: default, bold, colored-bright, colored-dark, double, light, rounded, markdown, csv (env: MACOS_INSTALL_FORMAT) (default "default")
-  -h, --help            help for print-backup-locations
+  -f, --format string       Table format: default, bold, colored-bright, colored-dark, double, light, rounded, markdown, csv (env: MACOS_INSTALL_FORMAT) (default "default")
+  -h, --help[=true|false]   help for print-backup-locations
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --debug     Enable debug logging (env: MACOS_INSTALL_DEBUG)
-      --dry-run   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
+      --debug[=true|false]     Enable debug logging (env: MACOS_INSTALL_DEBUG)
+      --dry-run[=true|false]   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
 ```
 
 ### See also

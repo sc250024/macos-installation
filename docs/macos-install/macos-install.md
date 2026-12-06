@@ -37,10 +37,10 @@ macos-install [flags]
 ### Options
 
 ```
-      --debug     Enable debug logging (env: MACOS_INSTALL_DEBUG)
-      --dry-run   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
-  -h, --help      help for macos-install
-  -V, --version   Print version information
+      --debug[=true|false]     Enable debug logging (env: MACOS_INSTALL_DEBUG)
+      --dry-run[=true|false]   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
+  -h, --help[=true|false]      help for macos-install
+  -V, --version[=true|false]   Print version information
 ```
 
 ### See also

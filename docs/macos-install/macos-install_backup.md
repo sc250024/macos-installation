@@ -25,15 +25,15 @@ macos-install backup [flags]
 ```
   -b, --backup-file string           Path of the backup file to create (env: MACOS_INSTALL_BACKUP_FILE)
   -l, --extra-location stringArray   Extra file or directory to back up; may be repeated (env: MACOS_INSTALL_EXTRA_LOCATION)
-  -h, --help                         help for backup
+  -h, --help[=true|false]            help for backup
   -p, --password string              Password to encrypt the backup with; asked for when omitted (env: MACOS_INSTALL_PASSWORD)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --debug     Enable debug logging (env: MACOS_INSTALL_DEBUG)
-      --dry-run   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
+      --debug[=true|false]     Enable debug logging (env: MACOS_INSTALL_DEBUG)
+      --dry-run[=true|false]   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
 ```
 
 ### See also
