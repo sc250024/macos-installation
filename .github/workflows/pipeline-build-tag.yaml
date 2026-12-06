@@ -21,8 +21,8 @@ concurrency:
 jobs:
   build:
     name: "Build"
-    runs-on:
-      - self-hosted
+    # The tool backs up and restores macOS machines, so its tests run on macOS.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,8 +60,7 @@ jobs:
     name: "Publish: Tag"
     needs:
       - build
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,8 +97,7 @@ jobs:
     name: "Preview: Tag"
     needs:
       - build
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -21,8 +21,7 @@ concurrency:
 jobs:
   validate-commits:
     name: Validate Conventional Commits
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,8 +34,7 @@ jobs:
           command: check
   lint:
     name: Lint Go Code
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -50,8 +48,7 @@ jobs:
           verify: true
   lint-integration:
     name: Lint Integration Test Code
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -66,8 +63,7 @@ jobs:
           args: --verbose --build-tags=integration ./tests/...
   govulncheck:
     name: Scan Dependencies for Vulnerabilities
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -82,8 +78,7 @@ jobs:
           govulncheck ./...
   secret-scan:
     name: Scan for Committed Secrets
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -98,8 +93,7 @@ jobs:
           gitleaks dir . --config .gitleaks.toml --redact --no-banner
   verify-action-pinning:
     name: Verify Actions Are SHA-Pinned
-    runs-on:
-      - self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify action pinning
