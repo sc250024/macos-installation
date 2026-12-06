@@ -84,7 +84,10 @@ test-integration: ## Run the end-to-end tests against a freshly built binary
 # Record the Homebrew packages installed on this machine
 update-brewfile: ## Rewrite brew/Brewfile from the Homebrew packages installed on this machine
 	@echo "Updating Brewfile..."
-	brew bundle dump --force --file $(ROOT_DIR)/brew/Brewfile
+	@# The Brewfile only holds taps, formulae and casks. Naming them keeps brew bundle
+	@# from also querying npm, Go, Cargo and the other package managers it dumps by
+	@# default, any of which can fail on a machine and abort the whole dump.
+	brew bundle dump --force --taps --formulae --casks --file $(ROOT_DIR)/brew/Brewfile
 
 .PHONY: help
 # Display help information about available targets
