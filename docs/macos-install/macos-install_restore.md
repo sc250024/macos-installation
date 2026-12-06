@@ -28,15 +28,15 @@ macos-install restore [flags]
 
 ```
   -b, --backup-file string   Path of the backup file to restore (env: MACOS_INSTALL_BACKUP_FILE)
-  -h, --help                 help for restore
+  -h, --help[=true|false]    help for restore
   -p, --password string      Password of an encrypted backup; asked for when omitted (env: MACOS_INSTALL_PASSWORD)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --debug     Enable debug logging (env: MACOS_INSTALL_DEBUG)
-      --dry-run   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
+      --debug[=true|false]     Enable debug logging (env: MACOS_INSTALL_DEBUG)
+      --dry-run[=true|false]   Only show what would be done; pass --dry-run=false to make changes (env: MACOS_INSTALL_DRY_RUN) (default true)
 ```
 
 ### See also

@@ -14,7 +14,7 @@ This directory contains auto-generated documentation for the macos-install CLI t
 
 ## Generation Info
 
-- Generated on: 2026-12-06T20:53:13Z
+- Generated on: 2026-12-06T21:11:22Z
 - Generator: Cobra's GenMarkdownTree function
 - CLI Version: See [version command](macos-install_version.md)
 
