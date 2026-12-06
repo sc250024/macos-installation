@@ -27,18 +27,18 @@ before:
     - go generate ./...
     - scripts/gen-completions.sh
 builds:
-  - binary: macos-installation
+  - binary: macos-install
     env:
       - CGO_ENABLED=0
     flags:
       - -trimpath
-    id: macos-installation
+    id: macos-install
     ldflags:
-      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.BuildDate={{ .CommitDate }}
-      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.BuiltBy=goreleaser
-      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.GitCommit={{ .FullCommit }}
-      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.GitTreeState={{ .IsGitDirty }}
-      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.Version={{ .Version }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-install/cmd.BuildDate={{ .CommitDate }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-install/cmd.BuiltBy=goreleaser
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-install/cmd.GitCommit={{ .FullCommit }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-install/cmd.GitTreeState={{ .IsGitDirty }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-install/cmd.Version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
     targets:
       - darwin_amd64
@@ -61,15 +61,15 @@ sboms:
   - artifacts: source
     id: source
 universal_binaries:
-  - id: macos-installation-universal
+  - id: macos-install-universal
     ids:
-      - macos-installation
-    name_template: macos-installation
+      - macos-install
+    name_template: macos-install
     replace: true
 upx:
   - compress: best
     enabled: true
     ids:
-      - macos-installation
+      - macos-install
     lzma: true
 version: 2

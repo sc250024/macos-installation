@@ -3,13 +3,10 @@
 #
 # Secret scanning configuration.
 #
-# This is the outer layer of the defence against committing a credential. The
-# inner one is the integration suite's own scrubber, which removes secrets while
-# a scenario is being recorded: the recorder seeds its sandbox with the
-# operator's real ~/.tsh and ~/.aws/config, so recorded material is the most
-# likely way for a credential to reach this repository. Scanning catches
-# whatever the scrubber did not recognize, and anything that arrives by a route
-# the scrubber never sees.
+# This tool archives the most sensitive files on a workstation: SSH keys, GPG
+# keyrings, and shell history. A backup file, or a fixture copied out of one, is
+# therefore the most likely way for a credential to reach this repository.
+# Scanning catches whatever was committed by mistake.
 
 title = "macos-installation"
 
@@ -18,21 +15,24 @@ title = "macos-installation"
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Values that are documentation, not credentials"
+[[allowlists]]
+description = "Paths that are local tooling state, not source"
 
 paths = [
     # Local state written by developer tooling. Git ignores it; gitleaks does not
     # read nested .gitignore files, so it has to be named here.
     '''^\.entire/''',
+    # Build output. Git ignores these as well.
+    '''^bin/''',
+    '''^dist/''',
 ]
 
-regexes = [
-    # The example session key id from the AWS documentation, used by the
-    # troubleshoot tests so their assertions read as realistic. AWS publishes it;
-    # it grants nothing.
-    '''ASIAY34FZKBOKMUTVV7A''',
-    # A JWT whose signature reads EXAMPLE was written for a test. Gitleaks matches
-    # tokens on their shape alone, so a fabricated one has to be named as such.
-    '''eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*EXAMPLE[A-Za-z0-9_-]*''',
-]
+# A Git configuration names the GPG key that signs commits by its fingerprint,
+# as the template this tool writes one from does. A fingerprint identifies a key
+# and cannot be used as one, so it is public. Only a line that holds nothing but
+# that setting is allowed; anything else in the same file is still reported.
+[[allowlists]]
+description = "Fingerprint of a GPG signing key in a Git configuration"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''^\s*signingKey = [0-9A-F]{40}\s*$''']

@@ -1,7 +1,7 @@
 ### Project-specific template
-macos-installation
-!/cmd/macos-installation
-!/docs/macos-installation
+macos-install
+!/cmd/macos-install
+!/docs/macos-install
 /completions
 
 ### Entire template
@@ -592,3 +592,8 @@ dist/
 # are run locally.
 TestResults.xml
 IntegrationTestResults.xml
+
+# The Visual Studio template above ignores 'Backup*/', which on a
+# case-insensitive filesystem also matches the backup command package. This has
+# to come after that pattern to win.
+!/internal/command/backup/

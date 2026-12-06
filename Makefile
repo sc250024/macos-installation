@@ -74,6 +74,18 @@ test: ## Run all tests
 	@echo "Running tests..."
 	go test -race -count=1 -parallel=10 ./...
 
+.PHONY: test-integration
+# Run the end-to-end tests, which are kept behind the 'integration' build tag
+test-integration: ## Run the end-to-end tests against a freshly built binary
+	@echo "Running integration tests..."
+	go test -tags=integration -count=1 $(ROOT_DIR)/tests/integration/...
+
+.PHONY: update-brewfile
+# Record the Homebrew packages installed on this machine
+update-brewfile: ## Rewrite brew/Brewfile from the Homebrew packages installed on this machine
+	@echo "Updating Brewfile..."
+	brew bundle dump --force --file $(ROOT_DIR)/brew/Brewfile
+
 .PHONY: help
 # Display help information about available targets
 help: ## Show this help message

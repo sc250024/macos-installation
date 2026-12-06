@@ -47,6 +47,9 @@ jobs:
           include_passed: true
           include_time_in_summary: true
           report_paths: TestResults.xml
+      # The end-to-end tests are behind a build tag, so the run above skips them.
+      - name: Run integration tests
+        run: make test-integration
       - name: Upload go tests coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

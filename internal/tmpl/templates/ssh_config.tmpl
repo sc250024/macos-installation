@@ -1,0 +1,12 @@
+Host *
+    AddKeysToAgent yes
+    ForwardAgent yes
+    HashKnownHosts no
+    IdentityFile {{ .HomeDir }}/.ssh/id_ed25519
+    IdentityFile {{ .HomeDir }}/.ssh/id_ecdsa
+    IdentityFile {{ .HomeDir }}/.ssh/id_rsa
+    StrictHostKeyChecking no
+    User {{ .User }}
+{{- if .UseKeychain }}
+    UseKeychain yes
+{{- end }}
