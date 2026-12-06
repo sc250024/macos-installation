@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://www.schemastore.org/gitleaks.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+#
+# Secret scanning configuration.
+#
+# This is the outer layer of the defence against committing a credential. The
+# inner one is the integration suite's own scrubber, which removes secrets while
+# a scenario is being recorded: the recorder seeds its sandbox with the
+# operator's real ~/.tsh and ~/.aws/config, so recorded material is the most
+# likely way for a credential to reach this repository. Scanning catches
+# whatever the scrubber did not recognize, and anything that arrives by a route
+# the scrubber never sees.
+
+title = "macos-installation"
+
+# Start from the rules gitleaks ships and narrow from there, so a new credential
+# format is covered as soon as gitleaks learns about it.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Values that are documentation, not credentials"
+
+paths = [
+    # Local state written by developer tooling. Git ignores it; gitleaks does not
+    # read nested .gitignore files, so it has to be named here.
+    '''^\.entire/''',
+]
+
+regexes = [
+    # The example session key id from the AWS documentation, used by the
+    # troubleshoot tests so their assertions read as realistic. AWS publishes it;
+    # it grants nothing.
+    '''ASIAY34FZKBOKMUTVV7A''',
+    # A JWT whose signature reads EXAMPLE was written for a test. Gitleaks matches
+    # tokens on their shape alone, so a fabricated one has to be named as such.
+    '''eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*EXAMPLE[A-Za-z0-9_-]*''',
+]

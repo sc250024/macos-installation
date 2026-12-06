@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.jsonschema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+linters:
+  default: all
+  disable:
+    - depguard
+    - exhaustruct
+    - exhaustruct_v5
+    - forbidigo
+    - funlen
+    - gochecknoglobals
+    - gochecknoinits
+    - godox
+    - gomodguard
+    - gosec
+    - gosmopolitan
+    - ireturn
+    - mnd
+    - noinlineerr
+    - paralleltest
+    - tagliatelle
+    - testpackage
+    - wsl
+  exclusions:
+    rules:
+      - linters:
+          - cyclop
+          - err113
+          - errchkjson
+          - gocognit
+          - goconst
+          - nilnil
+          - nonamedreturns
+          - perfsprint
+          - prealloc
+          - unparam
+          - varnamelen
+        path: _test\.go
+  settings:
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: false
+      branch-max-lines: 2
+version: "2"

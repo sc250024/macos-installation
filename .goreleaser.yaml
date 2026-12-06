@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+archives:
+  - files:
+      - src: README.md
+      - src: completions/
+      - src: docs/
+    format_overrides:
+      - formats:
+          - zip
+        goos: windows
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else if and (eq .Arch "arm64") (eq .Os "darwin") }}arm64
+      {{- else if and (eq .Arch "arm64") (eq .Os "linux") }}aarch64
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+before:
+  hooks:
+    - go mod tidy
+    - go mod download -x
+    - go generate ./...
+    - scripts/gen-completions.sh
+builds:
+  - binary: macos-installation
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    id: macos-installation
+    ldflags:
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.BuildDate={{ .CommitDate }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.BuiltBy=goreleaser
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.GitCommit={{ .FullCommit }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.GitTreeState={{ .IsGitDirty }}
+      - -s -w -X github.com/sc250024/macos-installation/cmd/macos-installation/cmd.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    targets:
+      - darwin_amd64
+      - darwin_arm64
+      - linux_amd64
+      - linux_arm64
+checksum:
+  algorithm: sha256
+  name_template: checksums.txt
+env:
+  - GO111MODULE=on
+release:
+  footer: >-
+    ---
+
+    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
+report_sizes: true
+sboms:
+  - artifacts: archive
+  - artifacts: source
+    id: source
+universal_binaries:
+  - id: macos-installation-universal
+    ids:
+      - macos-installation
+    name_template: macos-installation
+    replace: true
+upx:
+  - compress: best
+    enabled: true
+    ids:
+      - macos-installation
+    lzma: true
+version: 2

@@ -1,0 +1,6 @@
+branch_whitelist = ["main"]
+ignore_merge_commits = true
+
+[commit_types]
+chore = { bump_patch = true }
+refactor = { bump_minor = true }

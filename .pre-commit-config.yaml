@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://www.schemastore.org/pre-commit-config.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+repos:
+  - hooks:
+      - id: check-json
+      - args:
+          - --allow-multiple-documents
+        id: check-yaml
+      - id: check-merge-conflict
+      - id: check-symlinks
+      - id: check-shebang-scripts-are-executable
+      - id: end-of-file-fixer
+      - args:
+          - --fix=auto
+        id: mixed-line-ending
+      - args:
+          - --branch
+          - main
+        id: no-commit-to-branch
+      - id: trailing-whitespace
+      - args:
+          - --autofix
+          - --indent=2
+        id: pretty-format-json
+    repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+  - hooks:
+      - id: go-fmt
+      - id: go-imports
+      - id: go-mod-tidy
+      - id: go-vulncheck-repo-mod
+    repo: https://github.com/tekwizely/pre-commit-golang
+    rev: v1.0.0-rc.4
