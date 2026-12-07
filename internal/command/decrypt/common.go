@@ -2,14 +2,54 @@ package decrypt
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/sc250024/macos-installation/internal/constants"
+	"github.com/sc250024/macos-installation/internal/encryption"
 	"github.com/sc250024/macos-installation/internal/prompt"
 )
 
 // passwordLabel is shown when asking for the password of an encrypted backup.
 const passwordLabel = "Password"
+
+// open opens the encrypted backup file for reading, and returns it along with
+// its size in bytes. It refuses a file that is not encrypted.
+func (s *Service) open(backupFile string) (*os.File, int64, error) {
+	file, err := s.Files.Open(backupFile)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read backup: %w", err)
+	}
+
+	size, err := s.inspect(file)
+	if err != nil {
+		_ = file.Close()
+
+		return nil, 0, err
+	}
+
+	return file, size, nil
+}
+
+// inspect returns the size in bytes of the opened backup file. It refuses a
+// file that is not encrypted.
+func (s *Service) inspect(file *os.File) (int64, error) {
+	header, err := encryption.ReadHeader(file)
+	if err != nil {
+		return 0, fmt.Errorf("read backup: %w", err)
+	}
+
+	if !s.Cipher.IsEncrypted(header) {
+		return 0, fmt.Errorf("%w: %s", ErrNotEncrypted, file.Name())
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("read backup: %w", err)
+	}
+
+	return info.Size(), nil
+}
 
 // resolvePassword returns the password to decrypt with. When none was given and
 // there is a terminal, it asks for one.

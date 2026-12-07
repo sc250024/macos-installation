@@ -30,6 +30,8 @@ const (
 	flagFormat = "format"
 	// flagHelp names the help flag that cobra adds to every command.
 	flagHelp = "help"
+	// flagNoProgress names the flag that turns the progress bars off.
+	flagNoProgress = "no-progress"
 	// flagPassword names the flag that holds the password of a backup file.
 	flagPassword = "password"
 	// flagVersion names the flag that prints the version information.

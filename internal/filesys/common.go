@@ -25,6 +25,9 @@ const (
 	// ownerAccess is granted on every copied directory, so that a read-only source
 	// directory can still be filled.
 	ownerAccess os.FileMode = 0o700
+	// tempFileInfix sits between the name of a file that is being written and
+	// the random ending of the temporary file that holds its contents meanwhile.
+	tempFileInfix = ".tmp-"
 	// unknownUser is reported when the current user cannot be determined.
 	unknownUser = "unknown"
 )
@@ -237,6 +240,23 @@ func RecursiveFileList(locations []string) ([]string, error) {
 	return files, nil
 }
 
+// TotalSize returns the combined size in bytes of files. A symbolic link counts
+// for the size of the file it points to, which is what reading it yields.
+func TotalSize(files []string) (int64, error) {
+	var total int64
+
+	for _, file := range files {
+		info, err := os.Stat(file)
+		if err != nil {
+			return 0, fmt.Errorf("stat %s: %w", file, err)
+		}
+
+		total += info.Size()
+	}
+
+	return total, nil
+}
+
 // copyEntry copies one directory entry from srcDir into dstDir.
 func copyEntry(entry fs.DirEntry, srcDir, dstDir string) error {
 	source := filepath.Join(srcDir, entry.Name())
@@ -285,6 +305,35 @@ func copySymlink(src, dst string) error {
 
 	if err := os.Symlink(link, dst); err != nil {
 		return fmt.Errorf("create link %s: %w", dst, err)
+	}
+
+	return nil
+}
+
+// fillAndRename has write produce the contents of temp, and then renames temp
+// to path with the mode perm.
+func fillAndRename(temp *os.File, path string, perm os.FileMode, write func(io.Writer) error) error {
+	if err := write(temp); err != nil {
+		return err
+	}
+
+	// Without this, a crash shortly after the rename could leave an empty file
+	// under the final name.
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", temp.Name(), err)
+	}
+
+	// A temporary file is created for its owner only, whatever perm is.
+	if err := temp.Chmod(perm); err != nil {
+		return fmt.Errorf("chmod %s: %w", temp.Name(), err)
+	}
+
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", temp.Name(), err)
+	}
+
+	if err := os.Rename(temp.Name(), path); err != nil {
+		return fmt.Errorf("rename %s to %s: %w", temp.Name(), path, err)
 	}
 
 	return nil

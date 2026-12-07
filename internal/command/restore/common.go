@@ -1,16 +1,23 @@
 package restore
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sc250024/macos-installation/internal/archive"
 	"github.com/sc250024/macos-installation/internal/constants"
-	"github.com/sc250024/macos-installation/internal/filesys"
+	"github.com/sc250024/macos-installation/internal/encryption"
 	"github.com/sc250024/macos-installation/internal/manifest"
+	"github.com/sc250024/macos-installation/internal/progress"
 	"github.com/sc250024/macos-installation/internal/prompt"
 )
 
@@ -45,6 +52,34 @@ func (s *Service) exists(path string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// inspect describes the opened backup file. When the file is encrypted, it
+// settles the password to decrypt it with: the given one, or else one that it
+// asks for.
+func (s *Service) inspect(file *os.File, password string) (source, error) {
+	header, err := encryption.ReadHeader(file)
+	if err != nil {
+		return source{}, fmt.Errorf("read backup: %w", err)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		return source{}, fmt.Errorf("read backup: %w", err)
+	}
+
+	backup := source{file: file, size: info.Size()}
+
+	if !s.Cipher.IsEncrypted(header) {
+		return backup, nil
+	}
+
+	backup.password, err = s.resolvePassword(password)
+	if err != nil {
+		return source{}, err
+	}
+
+	return backup, nil
 }
 
 // replaceFile writes contents to path with the mode perm. Whatever is at path
@@ -90,27 +125,98 @@ func (s *Service) resolvePassword(password string) (string, error) {
 	return answer, nil
 }
 
+// digest returns the hex-encoded SHA-256 digest of the file at path. What it
+// reads counts towards phase, and it stops when ctx is cancelled.
+func digest(ctx context.Context, path string, phase *progress.Phase) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, phase.Reader(ctx, file)); err != nil {
+		return "", fmt.Errorf("hash %s: %w", path, err)
+	}
+
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
 // extractAndVerify extracts the archive into tempDir, and checks every file
-// against the digest the manifest recorded for it.
-func extractAndVerify(reader *archive.Reader, document *manifest.Manifest, tempDir string) error {
-	if err := reader.ExtractAll(tempDir); err != nil {
+// against the digest the manifest recorded for it. It stops when ctx is
+// cancelled.
+func extractAndVerify(
+	ctx context.Context,
+	reader *archive.Reader,
+	document *manifest.Manifest,
+	tempDir string,
+	reporter *progress.Reporter,
+) error {
+	phase := reporter.Start(progress.LabelExtracting, reader.Size())
+
+	err := reader.ExtractAll(tempDir, func(source io.Reader) io.Reader {
+		return phase.Reader(ctx, source)
+	})
+	if err != nil {
 		return fmt.Errorf("extract backup: %w", err)
 	}
 
-	for name, want := range document.Files {
+	phase.Done()
+
+	return verify(ctx, document, tempDir, reporter)
+}
+
+// measure returns the combined size in bytes of the files called names, which
+// were extracted into tempDir. It refuses a name that could lead out of tempDir.
+func measure(names []string, tempDir string) (int64, error) {
+	var size int64
+
+	for _, name := range names {
 		if !fs.ValidPath(name) {
-			return fmt.Errorf("%w: unsafe file name %q", ErrInvalidManifest, name)
+			return 0, fmt.Errorf("%w: unsafe file name %q", ErrInvalidManifest, name)
 		}
 
-		got, err := filesys.FileSHA256(filepath.Join(tempDir, filepath.FromSlash(name)))
+		info, err := os.Stat(filepath.Join(tempDir, filepath.FromSlash(name)))
+		if err != nil {
+			return 0, fmt.Errorf("verify %s: %w", name, err)
+		}
+
+		size += info.Size()
+	}
+
+	return size, nil
+}
+
+// verify checks every file that the manifest lists, and that was extracted into
+// tempDir, against the digest the manifest recorded for it. It stops when ctx
+// is cancelled.
+func verify(
+	ctx context.Context, document *manifest.Manifest, tempDir string, reporter *progress.Reporter,
+) error {
+	// The files are checked in a fixed order, so that a backup with several bad
+	// files always reports the same one.
+	names := slices.Sorted(maps.Keys(document.Files))
+
+	size, err := measure(names, tempDir)
+	if err != nil {
+		return err
+	}
+
+	phase := reporter.Start(progress.LabelVerifying, size)
+
+	for _, name := range names {
+		got, err := digest(ctx, filepath.Join(tempDir, filepath.FromSlash(name)), phase)
 		if err != nil {
 			return fmt.Errorf("verify %s: %w", name, err)
 		}
 
-		if got != want {
+		if got != document.Files[name] {
 			return fmt.Errorf("%w: %s", ErrDigestMismatch, name)
 		}
 	}
+
+	phase.Done()
 
 	return nil
 }

@@ -6,11 +6,41 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 )
+
+var errInterrupted = errors.New("interrupted")
+
+// countingWrap returns a WrapFunc that adds every byte read through it to count.
+func countingWrap(count *int64) WrapFunc {
+	return func(source io.Reader) io.Reader {
+		return io.TeeReader(source, writerFunc(func(data []byte) (int, error) {
+			*count += int64(len(data))
+
+			return len(data), nil
+		}))
+	}
+}
+
+// failingWrap is a WrapFunc whose readers fail, as those of an interrupted
+// command do.
+func failingWrap(_ io.Reader) io.Reader {
+	return readerFunc(func([]byte) (int, error) { return 0, errInterrupted })
+}
+
+// readerFunc adapts a function to an io.Reader.
+type readerFunc func(buffer []byte) (int, error)
+
+func (f readerFunc) Read(buffer []byte) (int, error) { return f(buffer) }
+
+// writerFunc adapts a function to an io.Writer.
+type writerFunc func(data []byte) (int, error)
+
+func (f writerFunc) Write(data []byte) (int, error) { return f(data) }
 
 // writeFile creates a file with the given contents and mode.
 func writeFile(t *testing.T, path, contents string, perm os.FileMode) {
@@ -32,9 +62,11 @@ func buildArchive(t *testing.T) []byte {
 	source := filepath.Join(t.TempDir(), "key")
 	writeFile(t, source, "private key", 0o600)
 
-	builder := NewBuilder()
+	var buffer bytes.Buffer
 
-	if _, err := builder.AddFile("home/.ssh/id_test", source); err != nil {
+	builder := NewBuilder(&buffer)
+
+	if _, err := builder.AddFile("home/.ssh/id_test", source, nil); err != nil {
 		t.Fatalf("AddFile returned an error: %v", err)
 	}
 
@@ -42,12 +74,23 @@ func buildArchive(t *testing.T) []byte {
 		t.Fatalf("AddBytes returned an error: %v", err)
 	}
 
-	data, err := builder.Bytes()
-	if err != nil {
-		t.Fatalf("Bytes returned an error: %v", err)
+	if err := builder.Close(); err != nil {
+		t.Fatalf("Close returned an error: %v", err)
 	}
 
-	return data
+	return buffer.Bytes()
+}
+
+// open reads data as an archive.
+func open(t *testing.T, data []byte) *Reader {
+	t.Helper()
+
+	reader, err := Open(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("Open returned an error: %v", err)
+	}
+
+	return reader
 }
 
 func TestBuilder_AddFileReturnsDigest(t *testing.T) {
@@ -57,7 +100,7 @@ func TestBuilder_AddFileReturnsDigest(t *testing.T) {
 	sum := sha256.Sum256([]byte("some contents"))
 	want := hex.EncodeToString(sum[:])
 
-	got, err := NewBuilder().AddFile("home/file.txt", source)
+	got, err := NewBuilder(io.Discard).AddFile("home/file.txt", source, nil)
 	if err != nil {
 		t.Fatalf("AddFile returned an error: %v", err)
 	}
@@ -67,15 +110,34 @@ func TestBuilder_AddFileReturnsDigest(t *testing.T) {
 	}
 }
 
+func TestBuilder_AddFileReadsThroughWrap(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "file.txt")
+	writeFile(t, source, "some contents", 0o644)
+
+	var count int64
+
+	if _, err := NewBuilder(io.Discard).AddFile("home/file.txt", source, countingWrap(&count)); err != nil {
+		t.Fatalf("AddFile returned an error: %v", err)
+	}
+
+	if want := int64(len("some contents")); count != want {
+		t.Errorf("%d bytes were read through the wrapper, want %d", count, want)
+	}
+
+	if _, err := NewBuilder(io.Discard).AddFile("home/file.txt", source, failingWrap); !errors.Is(err, errInterrupted) {
+		t.Errorf("AddFile error = %v, want %v", err, errInterrupted)
+	}
+}
+
 func TestBuilder_RejectsUnsafeNames(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "file.txt")
 	writeFile(t, source, "contents", 0o644)
 
 	for _, name := range []string{"", ".", "/etc/passwd", "../outside", "home/../../outside"} {
 		t.Run(name, func(t *testing.T) {
-			builder := NewBuilder()
+			builder := NewBuilder(io.Discard)
 
-			if _, err := builder.AddFile(name, source); !errors.Is(err, ErrUnsafePath) {
+			if _, err := builder.AddFile(name, source, nil); !errors.Is(err, ErrUnsafePath) {
 				t.Errorf("AddFile(%q) error = %v, want %v", name, err, ErrUnsafePath)
 			}
 
@@ -87,23 +149,22 @@ func TestBuilder_RejectsUnsafeNames(t *testing.T) {
 }
 
 func TestBuilder_AddFileMissingSource(t *testing.T) {
-	_, err := NewBuilder().AddFile("home/missing", filepath.Join(t.TempDir(), "missing"))
+	_, err := NewBuilder(io.Discard).AddFile("home/missing", filepath.Join(t.TempDir(), "missing"), nil)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("AddFile error = %v, want one wrapping os.ErrNotExist", err)
 	}
 }
 
 func TestOpen_NotZip(t *testing.T) {
-	if _, err := Open([]byte("this is not a zip file")); !errors.Is(err, ErrNotZip) {
+	data := []byte("this is not a zip file")
+
+	if _, err := Open(bytes.NewReader(data), int64(len(data))); !errors.Is(err, ErrNotZip) {
 		t.Errorf("Open error = %v, want %v", err, ErrNotZip)
 	}
 }
 
 func TestReader_NamesAndReadFile(t *testing.T) {
-	reader, err := Open(buildArchive(t))
-	if err != nil {
-		t.Fatalf("Open returned an error: %v", err)
-	}
+	reader := open(t, buildArchive(t))
 
 	wantNames := []string{"home/.ssh/id_test", "manifest.json"}
 	if got := reader.Names(); !slices.Equal(got, wantNames) {
@@ -125,14 +186,10 @@ func TestReader_NamesAndReadFile(t *testing.T) {
 }
 
 func TestReader_ExtractAll(t *testing.T) {
-	reader, err := Open(buildArchive(t))
-	if err != nil {
-		t.Fatalf("Open returned an error: %v", err)
-	}
-
+	reader := open(t, buildArchive(t))
 	destDir := t.TempDir()
 
-	if err := reader.ExtractAll(destDir); err != nil {
+	if err := reader.ExtractAll(destDir, nil); err != nil {
 		t.Fatalf("ExtractAll returned an error: %v", err)
 	}
 
@@ -157,6 +214,25 @@ func TestReader_ExtractAll(t *testing.T) {
 	}
 }
 
+func TestReader_ExtractAllReadsThroughWrap(t *testing.T) {
+	reader := open(t, buildArchive(t))
+
+	var count int64
+
+	if err := reader.ExtractAll(t.TempDir(), countingWrap(&count)); err != nil {
+		t.Fatalf("ExtractAll returned an error: %v", err)
+	}
+
+	// Size announces what an extraction goes on to read.
+	if want := int64(len("private key") + len(`{"schemaVersion": 1}`)); count != want || reader.Size() != want {
+		t.Errorf("%d bytes were read through the wrapper and Size = %d, want %d for both", count, reader.Size(), want)
+	}
+
+	if err := reader.ExtractAll(t.TempDir(), failingWrap); !errors.Is(err, errInterrupted) {
+		t.Errorf("ExtractAll error = %v, want %v", err, errInterrupted)
+	}
+}
+
 // TestReader_ExtractAllRejectsUnsafeNames builds an archive with the zip package
 // directly, because the builder refuses to write such a name in the first place.
 func TestReader_ExtractAllRejectsUnsafeNames(t *testing.T) {
@@ -177,15 +253,12 @@ func TestReader_ExtractAllRejectsUnsafeNames(t *testing.T) {
 		t.Fatalf("close archive: %v", err)
 	}
 
-	reader, err := Open(buffer.Bytes())
-	if err != nil {
-		t.Fatalf("Open returned an error: %v", err)
-	}
+	reader := open(t, buffer.Bytes())
 
 	root := t.TempDir()
 	destDir := filepath.Join(root, "dest")
 
-	if err := reader.ExtractAll(destDir); !errors.Is(err, ErrUnsafePath) {
+	if err := reader.ExtractAll(destDir, nil); !errors.Is(err, ErrUnsafePath) {
 		t.Errorf("ExtractAll error = %v, want %v", err, ErrUnsafePath)
 	}
 

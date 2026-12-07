@@ -3,8 +3,6 @@ package encryption
 import "errors"
 
 var (
-	// ErrAlreadyEncrypted indicates an attempt to encrypt data that is already encrypted.
-	ErrAlreadyEncrypted = errors.New("data is already encrypted")
 	// ErrEmptyPassword indicates that no password was supplied.
 	ErrEmptyPassword = errors.New("password must not be empty")
 	// ErrIncorrectPassword indicates that the supplied password does not decrypt the data.

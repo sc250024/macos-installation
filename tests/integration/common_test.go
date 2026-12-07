@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -131,6 +132,34 @@ func readFile(t *testing.T, path string) string {
 	}
 
 	return string(contents)
+}
+
+// entryNames returns the names of everything in dir, hidden files included, in
+// lexical order.
+func entryNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read directory %s: %v", dir, err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
+}
+
+// assertEntries fails the test when dir holds anything other than want. It
+// counts hidden files, which is what a temporary file left behind would be.
+func assertEntries(t *testing.T, dir string, want ...string) {
+	t.Helper()
+
+	if got := entryNames(t, dir); !slices.Equal(got, want) {
+		t.Errorf("%s holds %v, want %v", dir, got, want)
+	}
 }
 
 // assertExists fails the test when path does not exist.

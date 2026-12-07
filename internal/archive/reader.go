@@ -2,7 +2,6 @@ package archive
 
 import (
 	"archive/zip"
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -10,10 +9,11 @@ import (
 	"slices"
 )
 
-// Open reads data as a ZIP archive. It returns an error wrapping ErrNotZip when
-// data is not one.
-func Open(data []byte) (*Reader, error) {
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+// Open reads the size bytes of src as a ZIP archive. It returns an error
+// wrapping ErrNotZip when they are not one. The archive is read from src as its
+// files are asked for, so src has to stay open for as long as the Reader is used.
+func Open(src io.ReaderAt, size int64) (*Reader, error) {
+	reader, err := zip.NewReader(src, size)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotZip, err)
 	}
@@ -23,8 +23,9 @@ func Open(data []byte) (*Reader, error) {
 
 // ExtractAll writes every file in the archive beneath destDir, keeping the mode
 // and modification time each one was archived with. It refuses an entry whose
-// name would place it outside destDir.
-func (r *Reader) ExtractAll(destDir string) error {
+// name would place it outside destDir. The contents of the files are read
+// through wrap, unless it is nil.
+func (r *Reader) ExtractAll(destDir string, wrap WrapFunc) error {
 	for _, file := range r.reader.File {
 		if file.FileInfo().IsDir() {
 			continue
@@ -34,7 +35,7 @@ func (r *Reader) ExtractAll(destDir string) error {
 			return err
 		}
 
-		if err := extractFile(file, filepath.Join(destDir, filepath.FromSlash(file.Name))); err != nil {
+		if err := extractFile(file, filepath.Join(destDir, filepath.FromSlash(file.Name)), wrap); err != nil {
 			return err
 		}
 	}
@@ -75,8 +76,22 @@ func (r *Reader) ReadFile(name string) ([]byte, error) {
 	return data, nil
 }
 
-// extractFile writes one archive entry to target.
-func extractFile(file *zip.File, target string) error {
+// Size returns the number of bytes ExtractAll writes: the combined size of the
+// files in the archive, as the archive records them.
+func (r *Reader) Size() int64 {
+	var size int64
+
+	for _, file := range r.reader.File {
+		if !file.FileInfo().IsDir() {
+			size += int64(file.UncompressedSize64)
+		}
+	}
+
+	return size
+}
+
+// extractFile writes one archive entry to target, reading it through wrap.
+func extractFile(file *zip.File, target string, wrap WrapFunc) error {
 	if err := os.MkdirAll(filepath.Dir(target), extractDirPerm); err != nil {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
 	}
@@ -98,7 +113,7 @@ func extractFile(file *zip.File, target string) error {
 		return fmt.Errorf("create %s: %w", target, err)
 	}
 
-	if _, err := io.Copy(output, contents); err != nil {
+	if _, err := io.Copy(output, wrapped(contents, wrap)); err != nil {
 		_ = output.Close()
 
 		return fmt.Errorf("extract %s: %w", file.Name, err)

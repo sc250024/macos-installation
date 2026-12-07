@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/sc250024/macos-installation/internal/encryption"
 	"github.com/sc250024/macos-installation/internal/filesys"
 	"github.com/sc250024/macos-installation/internal/manifest"
+	"github.com/sc250024/macos-installation/internal/progress"
 )
 
 var errWrite = errors.New("disk full")
@@ -54,7 +56,7 @@ type failingWriter struct {
 	filesys.OS
 }
 
-func (failingWriter) WriteFile(_ string, _ []byte, _ os.FileMode) error {
+func (failingWriter) WriteAtomic(_ string, _ os.FileMode, _ func(io.Writer) error) error {
 	return errWrite
 }
 
@@ -107,7 +109,7 @@ func newService(homeDir string) (*Service, *bytes.Buffer) {
 func readBackup(t *testing.T, data []byte) (*archive.Reader, *manifest.Manifest) {
 	t.Helper()
 
-	reader, err := archive.Open(data)
+	reader, err := archive.Open(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatalf("open backup: %v", err)
 	}
@@ -123,6 +125,40 @@ func readBackup(t *testing.T, data []byte) (*archive.Reader, *manifest.Manifest)
 	}
 
 	return reader, document
+}
+
+// decryptBackup returns the archive inside the encrypted backup in data.
+func decryptBackup(t *testing.T, data []byte, password string) []byte {
+	t.Helper()
+
+	reader, err := encryption.Age{}.Decrypt(bytes.NewReader(data), password)
+	if err != nil {
+		t.Fatalf("decrypt backup: %v", err)
+	}
+
+	decrypted, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("decrypt backup: %v", err)
+	}
+
+	return decrypted
+}
+
+// entryNames returns the names of everything in dir, hidden files included.
+func entryNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read directory %s: %v", dir, err)
+	}
+
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
 }
 
 // mustReadFile returns the contents of the file at path.
@@ -263,12 +299,60 @@ func TestRun_PasswordEncryptsBackup(t *testing.T) {
 		t.Fatal("the backup written with a password is not encrypted")
 	}
 
-	decrypted, err := encryption.Age{}.Decrypt(encrypted, "open sesame")
-	if err != nil {
-		t.Fatalf("decrypt backup: %v", err)
+	readBackup(t, decryptBackup(t, encrypted, "open sesame"))
+}
+
+func TestRun_ReportsProgress(t *testing.T) {
+	tests := []struct {
+		name string
+		opts Options
+		want []string
+	}{
+		{
+			name: "unencrypted backup",
+			opts: Options{},
+			want: []string{progress.LabelScanning, progress.LabelArchiving},
+		},
+		{
+			name: "encrypted backup",
+			opts: Options{Password: "open sesame"},
+			want: []string{progress.LabelScanning, progress.LabelDerivingKey, progress.LabelArchiving},
+		},
+		{name: "dry run", opts: Options{DryRun: true}},
+		{name: "progress switched off", opts: Options{NoProgress: true}},
 	}
 
-	readBackup(t, decrypted)
+	labels := []string{progress.LabelScanning, progress.LabelDerivingKey, progress.LabelArchiving}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			drawn := &bytes.Buffer{}
+
+			service, out := newService(newHome(t))
+			service.Progress = progress.Config{Out: drawn, Force: true}
+
+			tt.opts.BackupFile = filepath.Join(t.TempDir(), "backup.zip")
+
+			if err := service.Run(t.Context(), tt.opts); err != nil {
+				t.Fatalf("Run returned an error: %v", err)
+			}
+
+			for _, label := range labels {
+				if got, want := strings.Contains(drawn.String(), label), slices.Contains(tt.want, label); got != want {
+					t.Errorf("phase %q drawn = %t, want %t:\n%s", label, got, want, drawn.String())
+				}
+			}
+
+			if strings.Contains(drawn.String(), "failed") {
+				t.Errorf("a phase of a successful backup is drawn as failed:\n%s", drawn.String())
+			}
+
+			// The lines never end up among the messages.
+			if strings.Contains(out.String(), progress.LabelScanning) {
+				t.Errorf("the messages hold progress lines:\n%s", out.String())
+			}
+		})
+	}
 }
 
 func TestRun_PromptsForPasswordOnTerminal(t *testing.T) {
@@ -445,14 +529,88 @@ func TestRun_WriteFailure(t *testing.T) {
 }
 
 func TestRun_CancelledContext(t *testing.T) {
+	drawn := &bytes.Buffer{}
+	backupDir := t.TempDir()
+
 	service, _ := newService(newHome(t))
+	service.Progress = progress.Config{Out: drawn, Force: true}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := service.Run(ctx, Options{BackupFile: filepath.Join(t.TempDir(), "backup.zip")})
+	err := service.Run(ctx, Options{BackupFile: filepath.Join(backupDir, "backup.zip"), Password: "open sesame"})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Run error = %v, want %v", err, context.Canceled)
+	}
+
+	// Neither a backup nor the temporary file it was being written to is left.
+	if names := entryNames(t, backupDir); len(names) != 0 {
+		t.Errorf("an interrupted backup left %v behind", names)
+	}
+
+	if !strings.Contains(drawn.String(), "failed") {
+		t.Errorf("the interrupted phase is not drawn as failed:\n%s", drawn.String())
+	}
+}
+
+func TestRun_ReplacesAnExistingBackup(t *testing.T) {
+	backupDir := t.TempDir()
+	backupFile := filepath.Join(backupDir, "backup.zip")
+
+	// World-readable on purpose, so the test can tell that the mode is replaced too.
+	if err := os.WriteFile(backupFile, []byte("an earlier backup"), 0o644); err != nil {
+		t.Fatalf("write existing backup: %v", err)
+	}
+
+	service, _ := newService(newHome(t))
+
+	if err := service.Run(t.Context(), Options{BackupFile: backupFile}); err != nil {
+		t.Fatalf("Run returned an error: %v", err)
+	}
+
+	readBackup(t, mustReadFile(t, backupFile))
+
+	info, err := os.Stat(backupFile)
+	if err != nil {
+		t.Fatalf("stat backup file: %v", err)
+	}
+
+	if info.Mode().Perm() != constants.BackupFilePerm {
+		t.Errorf("backup file mode = %o, want %o", info.Mode().Perm(), constants.BackupFilePerm)
+	}
+
+	if names := entryNames(t, backupDir); !slices.Equal(names, []string{"backup.zip"}) {
+		t.Errorf("the backup directory holds %v, want only the backup", names)
+	}
+}
+
+func TestRun_BackupFileInsideALocation(t *testing.T) {
+	homeDir := newHome(t)
+	extraDir := filepath.Join(t.TempDir(), "extra")
+
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatalf("create extra location: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(extraDir, "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("write extra file: %v", err)
+	}
+
+	backupFile := filepath.Join(extraDir, "backup.zip")
+	service, _ := newService(homeDir)
+
+	err := service.Run(t.Context(), Options{BackupFile: backupFile, ExtraLocations: []string{extraDir}})
+	if err != nil {
+		t.Fatalf("Run returned an error: %v", err)
+	}
+
+	// The backup is written into the location while that location is archived.
+	reader, _ := readBackup(t, mustReadFile(t, backupFile))
+
+	for _, name := range reader.Names() {
+		if strings.Contains(name, "backup.zip") {
+			t.Errorf("the backup holds %q, a copy of itself", name)
+		}
 	}
 }
 
@@ -471,7 +629,7 @@ func TestNewService_WiresEveryDependency(t *testing.T) {
 	service := NewService()
 
 	if service.Cipher == nil || service.Env == nil || service.Files == nil ||
-		service.Out == nil || service.Prompter == nil {
+		service.Out == nil || service.Progress.Out == nil || service.Prompter == nil {
 		t.Errorf("NewService left a dependency unset: %+v", service)
 	}
 

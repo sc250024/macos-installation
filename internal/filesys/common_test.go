@@ -95,6 +95,35 @@ func TestRecursiveFileList(t *testing.T) {
 	}
 }
 
+func TestTotalSize(t *testing.T) {
+	root := t.TempDir()
+
+	first := filepath.Join(root, "first.txt")
+	writeFile(t, first, "12345")
+
+	second := filepath.Join(root, "second.txt")
+	writeFile(t, second, "123")
+
+	// A link is read as the file it points to, so it counts for that size.
+	link := filepath.Join(root, "link.txt")
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	got, err := TotalSize([]string{first, second, link})
+	if err != nil {
+		t.Fatalf("TotalSize returned an error: %v", err)
+	}
+
+	if got != 13 {
+		t.Errorf("TotalSize = %d, want 13", got)
+	}
+
+	if _, err := TotalSize([]string{filepath.Join(root, "missing")}); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("TotalSize error = %v, want one wrapping os.ErrNotExist", err)
+	}
+}
+
 func TestCreateBackupCopy_File(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file.txt")
 	writeFile(t, path, "original")

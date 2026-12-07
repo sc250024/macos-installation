@@ -63,14 +63,18 @@ func newRootCmd(run runners) *cobra.Command {
 		&global.dryRun, flagDryRun, true,
 		withEnv(flagDryRun, "Only show what would be done; pass --dry-run=false to make changes"),
 	)
+	root.PersistentFlags().BoolVar(
+		&global.noProgress, flagNoProgress, false,
+		withEnv(flagNoProgress, "Do not draw progress bars; they are only ever drawn on a terminal"),
+	)
 
 	// Version flag (using -V to mirror the other tools built from this scaffolding)
 	root.Flags().BoolVarP(&showVersion, flagVersion, "V", false, "Print version information")
 
 	root.AddCommand(
 		newBackupCmd(run, global),
-		newDecryptCmd(run),
-		newEncryptCmd(run),
+		newDecryptCmd(run, global),
+		newEncryptCmd(run, global),
 		newPrintBackupLocationsCmd(run),
 		newRestoreCmd(run, global),
 		newVersionCmd(),

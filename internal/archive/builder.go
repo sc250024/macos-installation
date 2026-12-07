@@ -2,7 +2,6 @@ package archive
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,14 +9,9 @@ import (
 	"os"
 )
 
-// NewBuilder returns an empty archive builder.
-func NewBuilder() *Builder {
-	buffer := &bytes.Buffer{}
-
-	return &Builder{
-		buffer: buffer,
-		writer: zip.NewWriter(buffer),
-	}
+// NewBuilder returns a builder of an empty archive that is written to dst.
+func NewBuilder(dst io.Writer) *Builder {
+	return &Builder{writer: zip.NewWriter(dst)}
 }
 
 // AddBytes stores data in the archive under name.
@@ -40,12 +34,12 @@ func (b *Builder) AddBytes(name string, data []byte) error {
 
 // AddFile stores the file at source in the archive under name, keeping its mode
 // and modification time, and returns the hex-encoded SHA-256 digest of its
-// contents.
+// contents. The contents are read through wrap, unless it is nil.
 //
 // The digest is computed from the same bytes that are archived, in one pass. A
 // file that changes while a backup runs, as a shell history file does, therefore
 // still matches its recorded digest.
-func (b *Builder) AddFile(name, source string) (string, error) {
+func (b *Builder) AddFile(name, source string, wrap WrapFunc) (string, error) {
 	if err := validateName(name); err != nil {
 		return "", err
 	}
@@ -76,19 +70,19 @@ func (b *Builder) AddFile(name, source string) (string, error) {
 	}
 
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(entry, hasher), file); err != nil {
+	if _, err := io.Copy(io.MultiWriter(entry, hasher), wrapped(file, wrap)); err != nil {
 		return "", fmt.Errorf("archive %s: %w", source, err)
 	}
 
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-// Bytes finishes the archive and returns its contents. The builder cannot be
-// added to afterwards.
-func (b *Builder) Bytes() ([]byte, error) {
+// Close finishes the archive. The builder cannot be added to afterwards. It
+// does not close the writer the archive is written to.
+func (b *Builder) Close() error {
 	if err := b.writer.Close(); err != nil {
-		return nil, fmt.Errorf("finish archive: %w", err)
+		return fmt.Errorf("finish archive: %w", err)
 	}
 
-	return b.buffer.Bytes(), nil
+	return nil
 }

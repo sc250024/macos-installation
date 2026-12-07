@@ -9,6 +9,7 @@ import (
 	"github.com/sc250024/macos-installation/internal/constants"
 	"github.com/sc250024/macos-installation/internal/encryption"
 	"github.com/sc250024/macos-installation/internal/filesys"
+	"github.com/sc250024/macos-installation/internal/progress"
 	"github.com/sc250024/macos-installation/internal/prompt"
 )
 
@@ -20,8 +21,18 @@ func NewService() *Service {
 		Executables: filesys.OS{},
 		Files:       filesys.OS{},
 		Out:         os.Stdout,
+		Progress:    progress.Config{Out: os.Stderr},
 		Prompter:    prompt.Terminal{},
 	}
+}
+
+// reporter returns what draws the progress lines of a run, which draws nothing
+// when disabled is set.
+func (s *Service) reporter(disabled bool) *progress.Reporter {
+	cfg := s.Progress
+	cfg.Disabled = cfg.Disabled || disabled
+
+	return progress.New(cfg)
 }
 
 // writer resolves the message destination, so a Service built without an explicit

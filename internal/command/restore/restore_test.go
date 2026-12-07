@@ -2,9 +2,13 @@ package restore
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +18,7 @@ import (
 	"github.com/sc250024/macos-installation/internal/encryption"
 	"github.com/sc250024/macos-installation/internal/filesys"
 	"github.com/sc250024/macos-installation/internal/manifest"
+	"github.com/sc250024/macos-installation/internal/progress"
 )
 
 const testPassword = "open sesame"
@@ -61,6 +66,27 @@ func (f fakePrompter) ReadPassword(_ string) (string, error) {
 	return f.password, nil
 }
 
+// interruptingFiles interrupts the run as soon as the directory to extract into
+// exists, and remembers where that directory is.
+type interruptingFiles struct {
+	FileSystem
+
+	cancel  context.CancelFunc
+	tempDir string
+}
+
+func (f *interruptingFiles) MkdirTemp(dir, pattern string) (string, error) {
+	path, err := f.FileSystem.MkdirTemp(dir, pattern)
+	if err != nil {
+		return "", fmt.Errorf("create directory to extract into: %w", err)
+	}
+
+	f.tempDir = path
+	f.cancel()
+
+	return path, nil
+}
+
 // --- Helpers ---
 
 // defaultFiles is the content of the backup most tests restore, keyed by archive path.
@@ -89,7 +115,8 @@ func buildBackup(t *testing.T, files map[string]string, locations []manifest.Loc
 	t.Helper()
 
 	sourceDir := t.TempDir()
-	builder := archive.NewBuilder()
+	data := &bytes.Buffer{}
+	builder := archive.NewBuilder(data)
 	digests := make(map[string]string, len(files))
 
 	for name, contents := range files {
@@ -100,7 +127,7 @@ func buildBackup(t *testing.T, files map[string]string, locations []manifest.Loc
 			t.Fatalf("write %s: %v", source, err)
 		}
 
-		digest, err := builder.AddFile(name, source)
+		digest, err := builder.AddFile(name, source, nil)
 		if err != nil {
 			t.Fatalf("archive %s: %v", name, err)
 		}
@@ -126,12 +153,33 @@ func buildBackup(t *testing.T, files map[string]string, locations []manifest.Loc
 		t.Fatalf("archive manifest: %v", err)
 	}
 
-	data, err := builder.Bytes()
-	if err != nil {
+	if err := builder.Close(); err != nil {
 		t.Fatalf("finish archive: %v", err)
 	}
 
-	return data
+	return data.Bytes()
+}
+
+// encryptBackup returns data encrypted with testPassword.
+func encryptBackup(t *testing.T, data []byte) []byte {
+	t.Helper()
+
+	encrypted := &bytes.Buffer{}
+
+	writer, err := encryption.Age{WorkFactor: 10}.Encrypt(encrypted, testPassword)
+	if err != nil {
+		t.Fatalf("encrypt backup: %v", err)
+	}
+
+	if _, err := writer.Write(data); err != nil {
+		t.Fatalf("encrypt backup: %v", err)
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatalf("encrypt backup: %v", err)
+	}
+
+	return encrypted.Bytes()
 }
 
 // writeBackup stores data as a backup file and returns its path.
@@ -160,6 +208,23 @@ func newService(homeDir string) (*Service, *bytes.Buffer) {
 		Out:         out,
 		Prompter:    fakePrompter{},
 	}, out
+}
+
+// entryNames returns the names of everything in dir, hidden files included.
+func entryNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read directory %s: %v", dir, err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
 }
 
 // mustReadFile returns the contents of the file at path.
@@ -395,12 +460,7 @@ func TestRun_RestoresLocationOutsideHome(t *testing.T) {
 }
 
 func TestRun_EncryptedBackup(t *testing.T) {
-	plain := buildBackup(t, defaultFiles(), defaultLocations())
-
-	encrypted, err := encryption.Age{WorkFactor: 10}.Encrypt(plain, testPassword)
-	if err != nil {
-		t.Fatalf("encrypt backup: %v", err)
-	}
+	encrypted := encryptBackup(t, buildBackup(t, defaultFiles(), defaultLocations()))
 
 	tests := []struct {
 		name     string
@@ -461,8 +521,10 @@ func TestRun_DigestMismatch(t *testing.T) {
 		t.Fatalf("write source: %v", err)
 	}
 
-	builder := archive.NewBuilder()
-	if _, err := builder.AddFile("home/.zshrc", source); err != nil {
+	data := &bytes.Buffer{}
+
+	builder := archive.NewBuilder(data)
+	if _, err := builder.AddFile("home/.zshrc", source, nil); err != nil {
 		t.Fatalf("archive file: %v", err)
 	}
 
@@ -479,32 +541,256 @@ func TestRun_DigestMismatch(t *testing.T) {
 		t.Fatalf("archive manifest: %v", err)
 	}
 
-	data, err := builder.Bytes()
-	if err != nil {
+	if err := builder.Close(); err != nil {
 		t.Fatalf("finish archive: %v", err)
 	}
 
-	service, _ := newService(homeDir)
+	drawn := &bytes.Buffer{}
 
-	if err := service.Run(t.Context(), Options{BackupFile: writeBackup(t, data)}); !errors.Is(err, ErrDigestMismatch) {
+	service, _ := newService(homeDir)
+	service.Progress = progress.Config{Out: drawn, Force: true}
+
+	err = service.Run(t.Context(), Options{BackupFile: writeBackup(t, data.Bytes())})
+	if !errors.Is(err, ErrDigestMismatch) {
 		t.Errorf("Run error = %v, want %v", err, ErrDigestMismatch)
 	}
 
 	if _, err := os.Stat(filepath.Join(homeDir, ".zshrc")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a file that failed verification was restored: %v", err)
 	}
+
+	// Extracting went well, and it is the check after it that failed.
+	for _, want := range []string{progress.LabelExtracting, progress.LabelVerifying, "done", "failed"} {
+		if !strings.Contains(drawn.String(), want) {
+			t.Errorf("the progress lines are missing %q:\n%s", want, drawn.String())
+		}
+	}
+}
+
+func TestRun_UnsafeManifestName(t *testing.T) {
+	homeDir := t.TempDir()
+	data := &bytes.Buffer{}
+	builder := archive.NewBuilder(data)
+
+	// The manifest names a file outside of the directory the backup is extracted into.
+	encoded, err := manifest.Marshal(&manifest.Manifest{
+		SchemaVersion: constants.ManifestSchemaVersion,
+		Locations:     []manifest.Location{{Base: constants.ArchiveHomePrefix, Path: ".zshrc"}},
+		Files:         map[string]string{"../outside": strings.Repeat("0", 64)},
+	})
+	if err != nil {
+		t.Fatalf("encode manifest: %v", err)
+	}
+
+	if err := builder.AddBytes(constants.ManifestFileName, encoded); err != nil {
+		t.Fatalf("archive manifest: %v", err)
+	}
+
+	if err := builder.Close(); err != nil {
+		t.Fatalf("finish archive: %v", err)
+	}
+
+	service, _ := newService(homeDir)
+
+	err = service.Run(t.Context(), Options{BackupFile: writeBackup(t, data.Bytes())})
+	if !errors.Is(err, ErrInvalidManifest) {
+		t.Errorf("Run error = %v, want %v", err, ErrInvalidManifest)
+	}
+
+	if names := entryNames(t, homeDir); len(names) != 0 {
+		t.Errorf("a backup with an unsafe manifest restored %v", names)
+	}
+}
+
+func TestRun_ReportsProgress(t *testing.T) {
+	plain := buildBackup(t, defaultFiles(), defaultLocations())
+	labels := []string{progress.LabelDerivingKey, progress.LabelExtracting, progress.LabelVerifying}
+
+	tests := []struct {
+		name   string
+		backup []byte
+		opts   Options
+		want   []string
+	}{
+		{
+			name:   "unencrypted backup",
+			backup: plain,
+			want:   []string{progress.LabelExtracting, progress.LabelVerifying},
+		},
+		{
+			name:   "encrypted backup",
+			backup: encryptBackup(t, plain),
+			opts:   Options{Password: testPassword},
+			want:   labels,
+		},
+		{
+			// A dry run still extracts and verifies the backup.
+			name:   "dry run",
+			backup: plain,
+			opts:   Options{DryRun: true},
+			want:   []string{progress.LabelExtracting, progress.LabelVerifying},
+		},
+		{
+			name:   "progress switched off",
+			backup: plain,
+			opts:   Options{NoProgress: true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			drawn := &bytes.Buffer{}
+
+			service, out := newService(t.TempDir())
+			service.Progress = progress.Config{Out: drawn, Force: true}
+
+			tt.opts.BackupFile = writeBackup(t, tt.backup)
+
+			if err := service.Run(t.Context(), tt.opts); err != nil {
+				t.Fatalf("Run returned an error: %v", err)
+			}
+
+			for _, label := range labels {
+				if got, want := strings.Contains(drawn.String(), label), slices.Contains(tt.want, label); got != want {
+					t.Errorf("phase %q drawn = %t, want %t:\n%s", label, got, want, drawn.String())
+				}
+			}
+
+			if strings.Contains(drawn.String(), "failed") {
+				t.Errorf("a phase of a successful restore is drawn as failed:\n%s", drawn.String())
+			}
+
+			// The lines never end up among the messages.
+			if strings.Contains(out.String(), progress.LabelExtracting) {
+				t.Errorf("the messages hold progress lines:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestRun_LargeEncryptedBackup(t *testing.T) {
+	homeDir := t.TempDir()
+
+	// Enough to fill several of the chunks the cipher works in. The bytes are
+	// random, from a fixed seed, so that compressing them does not shrink them
+	// to less than one chunk.
+	contents := make([]byte, 300_000)
+	if _, err := rand.NewChaCha8([32]byte{}).Read(contents); err != nil {
+		t.Fatalf("generate contents: %v", err)
+	}
+
+	files := defaultFiles()
+	files["home/.zsh_history"] = string(contents)
+
+	locations := append(defaultLocations(), manifest.Location{Base: constants.ArchiveHomePrefix, Path: ".zsh_history"})
+	backupFile := writeBackup(t, encryptBackup(t, buildBackup(t, files, locations)))
+
+	info, err := os.Stat(backupFile)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+
+	if info.Size() < 2*64*1024 {
+		t.Fatalf("the backup is %d bytes, too small to span several chunks", info.Size())
+	}
+
+	service, _ := newService(homeDir)
+
+	if err := service.Run(t.Context(), Options{BackupFile: backupFile, Password: testPassword}); err != nil {
+		t.Fatalf("Run returned an error: %v", err)
+	}
+
+	if got := mustReadFile(t, filepath.Join(homeDir, ".zsh_history")); got != string(contents) {
+		t.Errorf("the restored file has %d bytes that differ from the %d backed up", len(got), len(contents))
+	}
+}
+
+func TestRun_DamagedEncryptedBackup(t *testing.T) {
+	homeDir := t.TempDir()
+
+	encrypted := encryptBackup(t, buildBackup(t, defaultFiles(), defaultLocations()))
+	encrypted[len(encrypted)-1] ^= 0xff
+
+	service, _ := newService(homeDir)
+
+	err := service.Run(t.Context(), Options{BackupFile: writeBackup(t, encrypted), Password: testPassword})
+	if err == nil {
+		t.Fatal("Run returned no error for a damaged backup")
+	}
+
+	if names := entryNames(t, homeDir); len(names) != 0 {
+		t.Errorf("a damaged backup restored %v", names)
+	}
+}
+
+func TestRun_CancelledContext(t *testing.T) {
+	homeDir := t.TempDir()
+	service, _ := newService(homeDir)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	backupFile := writeBackup(t, buildBackup(t, defaultFiles(), defaultLocations()))
+
+	if err := service.Run(ctx, Options{BackupFile: backupFile}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run error = %v, want %v", err, context.Canceled)
+	}
+
+	if names := entryNames(t, homeDir); len(names) != 0 {
+		t.Errorf("an interrupted restore left %v in the home directory", names)
+	}
+}
+
+func TestRun_InterruptedWhileExtracting(t *testing.T) {
+	homeDir := t.TempDir()
+	drawn := &bytes.Buffer{}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	service, _ := newService(homeDir)
+	service.Progress = progress.Config{Out: drawn, Force: true}
+
+	// The run is interrupted once the directory to extract into exists.
+	files := &interruptingFiles{FileSystem: service.Files, cancel: cancel}
+	service.Files = files
+
+	backupFile := writeBackup(t, buildBackup(t, defaultFiles(), defaultLocations()))
+
+	if err := service.Run(ctx, Options{BackupFile: backupFile}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run error = %v, want %v", err, context.Canceled)
+	}
+
+	if files.tempDir == "" {
+		t.Fatal("the restore never created a directory to extract into")
+	}
+
+	if _, err := os.Stat(files.tempDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an interrupted restore left its extracted files behind: %v", err)
+	}
+
+	if names := entryNames(t, homeDir); len(names) != 0 {
+		t.Errorf("an interrupted restore left %v in the home directory", names)
+	}
+
+	if !strings.Contains(drawn.String(), "failed") {
+		t.Errorf("the interrupted phase is not drawn as failed:\n%s", drawn.String())
+	}
 }
 
 func TestRun_Errors(t *testing.T) {
-	builder := archive.NewBuilder()
+	archived := &bytes.Buffer{}
+
+	builder := archive.NewBuilder(archived)
 	if err := builder.AddBytes("unrelated.txt", []byte("no manifest here")); err != nil {
 		t.Fatalf("archive file: %v", err)
 	}
 
-	withoutManifest, err := builder.Bytes()
-	if err != nil {
+	if err := builder.Close(); err != nil {
 		t.Fatalf("finish archive: %v", err)
 	}
+
+	withoutManifest := archived.Bytes()
 
 	tests := []struct {
 		name       string
@@ -531,8 +817,8 @@ func TestRun_Errors(t *testing.T) {
 func TestNewService_WiresEveryDependency(t *testing.T) {
 	service := NewService()
 
-	if service.Cipher == nil || service.Env == nil || service.Executables == nil ||
-		service.Files == nil || service.Out == nil || service.Prompter == nil {
+	if service.Cipher == nil || service.Env == nil || service.Executables == nil || service.Files == nil ||
+		service.Out == nil || service.Progress.Out == nil || service.Prompter == nil {
 		t.Errorf("NewService left a dependency unset: %+v", service)
 	}
 

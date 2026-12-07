@@ -16,6 +16,8 @@ type globalOptions struct {
 	debug bool
 	// dryRun makes a command describe its changes instead of making them.
 	dryRun bool
+	// noProgress keeps a command from drawing progress bars.
+	noProgress bool
 }
 
 // runners holds the function that carries out each command. The commands only
