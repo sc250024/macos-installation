@@ -132,6 +132,70 @@ func TestDryRun_DefaultsToTrueAndCanBeSwitchedOff(t *testing.T) {
 	}
 }
 
+func TestNoProgress_ReachesEveryCommandThatDrawsProgress(t *testing.T) {
+	// noProgress returns what the one service that ran was told about progress.
+	noProgress := func(t *testing.T, rec *recorder) bool {
+		t.Helper()
+
+		switch {
+		case len(rec.backup) == 1:
+			return rec.backup[0].NoProgress
+		case len(rec.decrypt) == 1:
+			return rec.decrypt[0].NoProgress
+		case len(rec.encrypt) == 1:
+			return rec.encrypt[0].NoProgress
+		case len(rec.restore) == 1:
+			return rec.restore[0].NoProgress
+		default:
+			t.Fatal("no service ran")
+
+			return false
+		}
+	}
+
+	commands := [][]string{
+		{"backup", "-b", "backup.zip"},
+		{"decrypt", "-b", "backup.zip.enc"},
+		{"encrypt", "-b", "backup.zip"},
+		{"restore", "-b", "backup.zip"},
+	}
+
+	tests := []struct {
+		name   string
+		before []string
+		after  []string
+		env    string
+		want   bool
+	}{
+		{name: "default", want: false},
+		{name: "flag after the command", after: []string{"--no-progress"}, want: true},
+		{name: "flag before the command", before: []string{"--no-progress"}, want: true},
+		{name: "environment variable", env: "true", want: true},
+		{name: "flag wins over the environment variable", after: []string{"--no-progress=false"}, env: "true", want: false},
+	}
+
+	for _, command := range commands {
+		for _, tt := range tests {
+			t.Run(command[0]+"/"+tt.name, func(t *testing.T) {
+				if tt.env != "" {
+					t.Setenv("MACOS_INSTALL_NO_PROGRESS", tt.env)
+				}
+
+				rec := &recorder{}
+				args := slices.Concat(tt.before, command, tt.after)
+
+				if _, err := execute(t, rec, args...); err != nil {
+					t.Fatalf("execute returned an error: %v", err)
+				}
+
+				if got := noProgress(t, rec); got != tt.want {
+					t.Errorf("NoProgress = %t, want %t", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
 func TestRestore_PassesFlagsToTheService(t *testing.T) {
 	rec := &recorder{}
 

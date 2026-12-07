@@ -4,13 +4,16 @@ package restore
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/sc250024/macos-installation/internal/archive"
 	"github.com/sc250024/macos-installation/internal/color"
 	"github.com/sc250024/macos-installation/internal/constants"
 	"github.com/sc250024/macos-installation/internal/filesys"
+	"github.com/sc250024/macos-installation/internal/interrupt"
 	"github.com/sc250024/macos-installation/internal/manifest"
+	"github.com/sc250024/macos-installation/internal/progress"
 )
 
 // Run restores the backup file. It verifies every file against the manifest,
@@ -26,7 +29,24 @@ func (s *Service) Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("resolve backup file %s: %w", opts.BackupFile, err)
 	}
 
-	reader, document, err := s.open(backupFile, opts.Password)
+	backup, err := s.open(backupFile, opts.Password)
+	if err != nil {
+		return err
+	}
+
+	// The archive is read out of the file for as long as it is being extracted.
+	defer func() { _ = backup.file.Close() }()
+
+	// An interrupt is only caught from here on, where there are extracted files
+	// to remove. Until now it ended the command on the spot, as it has to while
+	// the password is being asked for.
+	ctx, stop := interrupt.Context(ctx)
+	defer stop()
+
+	reporter := s.reporter(opts.NoProgress)
+	defer reporter.Stop()
+
+	reader, document, err := s.read(backup, reporter)
 	if err != nil {
 		return err
 	}
@@ -38,9 +58,11 @@ func (s *Service) Run(ctx context.Context, opts Options) error {
 
 	defer func() { _ = s.Files.RemoveAll(tempDir) }()
 
-	if err := extractAndVerify(reader, document, tempDir); err != nil {
+	if err := extractAndVerify(ctx, reader, document, tempDir, reporter); err != nil {
 		return err
 	}
+
+	// The progress lines end here. Moving the files prints a line for each location.
 
 	if err := s.restoreLocations(ctx, document, tempDir, opts.DryRun); err != nil {
 		return err
@@ -79,29 +101,48 @@ func (s *Service) moveAside(target string) error {
 	return nil
 }
 
-// open reads the backup file, decrypts it when it is encrypted, and returns the
-// archive together with its manifest.
-func (s *Service) open(backupFile, password string) (*archive.Reader, *manifest.Manifest, error) {
-	data, err := s.Files.ReadFile(backupFile)
+// open opens the backup file for reading. When the file is encrypted, it also
+// settles the password to decrypt it with.
+func (s *Service) open(backupFile, password string) (source, error) {
+	file, err := s.Files.Open(backupFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read backup: %w", err)
+		return source{}, fmt.Errorf("read backup: %w", err)
 	}
 
-	if s.Cipher.IsEncrypted(data) {
-		password, err = s.resolvePassword(password)
-		if err != nil {
-			return nil, nil, err
-		}
+	backup, err := s.inspect(file, password)
+	if err != nil {
+		_ = file.Close()
 
-		data, err = s.Cipher.Decrypt(data, password)
-		if err != nil {
-			return nil, nil, fmt.Errorf("decrypt backup '%s': %w", filepath.Base(backupFile), err)
-		}
+		return source{}, err
 	}
 
-	reader, err := archive.Open(data)
+	return backup, nil
+}
+
+// read returns the archive in the backup file, which it decrypts as the archive
+// is read when the file is encrypted, together with the manifest of the archive.
+func (s *Service) read(backup source, reporter *progress.Reporter) (*archive.Reader, *manifest.Manifest, error) {
+	var contents io.ReaderAt = backup.file
+
+	name := filepath.Base(backup.file.Name())
+	size := backup.size
+
+	if backup.password != "" {
+		phase := reporter.Start(progress.LabelDerivingKey, 0)
+
+		plaintext, plaintextSize, err := s.Cipher.DecryptAt(backup.file, backup.size, backup.password)
+		if err != nil {
+			return nil, nil, fmt.Errorf("decrypt backup '%s': %w", name, err)
+		}
+
+		phase.Done()
+
+		contents, size = plaintext, plaintextSize
+	}
+
+	reader, err := archive.Open(contents, size)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open backup '%s': %w", filepath.Base(backupFile), err)
+		return nil, nil, fmt.Errorf("open backup '%s': %w", name, err)
 	}
 
 	encoded, err := reader.ReadFile(constants.ManifestFileName)

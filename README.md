@@ -13,6 +13,7 @@ password, and every file in it is recorded with a checksum that is verified when
   - [Backup](#backup)
   - [Restore](#restore)
   - [Encrypt and decrypt](#encrypt-and-decrypt)
+  - [Progress](#progress)
   - [Environment variables](#environment-variables)
 - [Backup file format](#backup-file-format)
 - [Development](#development)
@@ -152,6 +153,33 @@ $ macos-install encrypt --backup-file backup.zip
 $ macos-install decrypt --backup-file backup.zip.enc
 ```
 
+### Progress
+
+`backup`, `restore`, `encrypt` and `decrypt` show how far along they are, with one line for each phase of the work:
+
+```console
+$ macos-install backup --backup-file backup.zip --extra-location ~/projects --dry-run=false
+...
+Scanning      done [0s]
+Deriving key  done [320ms]
+Archiving      14% [##................] [218.17MB in 300ms; ~ETA: 2s; 722.20MB/s]
+```
+
+| Command   | Phases                                                           |
+| --------- | ---------------------------------------------------------------- |
+| `backup`  | Scanning, Deriving key (with a password), Archiving              |
+| `restore` | Deriving key (for an encrypted backup), Extracting, Verifying    |
+| `encrypt` | Deriving key, Encrypting                                         |
+| `decrypt` | Deriving key, Decrypting                                         |
+
+The lines are drawn on standard error, and only when that is a terminal. In a script, a pipeline or a CI job nothing is
+drawn, and the output is what it would be without them. Pass `--no-progress` to switch them off on a terminal as well.
+
+Pressing Ctrl-C while one of these commands is working stops it, and removes the file it was writing: a backup file is
+either complete or not there at all. A restore that is interrupted before it has verified the backup changes nothing.
+One that is interrupted while it moves the locations into place finishes the location it is working on, leaves the ones
+it has already restored where they are, and stops. Pressing Ctrl-C a second time ends a command on the spot.
+
 ### Environment variables
 
 Every flag can also be set through an environment variable. A flag given on the command line takes precedence over its
@@ -164,6 +192,7 @@ environment variable.
 | `--dry-run`        | `MACOS_INSTALL_DRY_RUN`        | Defaults to `true`                                 |
 | `--extra-location` | `MACOS_INSTALL_EXTRA_LOCATION` | Several locations are separated by `:`, as in PATH |
 | `--format`         | `MACOS_INSTALL_FORMAT`         |                                                    |
+| `--no-progress`    | `MACOS_INSTALL_NO_PROGRESS`    | Progress is only ever drawn on a terminal          |
 | `--password`       | `MACOS_INSTALL_PASSWORD`       | Keeps the password out of your shell history       |
 
 ## Backup file format

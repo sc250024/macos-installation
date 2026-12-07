@@ -88,6 +88,7 @@ func TestEnvName(t *testing.T) {
 	}{
 		{flagName: "debug", want: "MACOS_INSTALL_DEBUG"},
 		{flagName: "dry-run", want: "MACOS_INSTALL_DRY_RUN"},
+		{flagName: "no-progress", want: "MACOS_INSTALL_NO_PROGRESS"},
 		{flagName: "backup-file", want: "MACOS_INSTALL_BACKUP_FILE"},
 	}
 

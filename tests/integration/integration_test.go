@@ -332,6 +332,142 @@ func TestDecrypt_RejectsAnUnencryptedFile(t *testing.T) {
 	assertContains(t, got.stderr, "not encrypted")
 }
 
+func TestProgress_NothingIsDrawnWithoutATerminal(t *testing.T) {
+	home := newSeededHome(t)
+	backupFile := filepath.Join(t.TempDir(), "backup.zip")
+	encryptedFile := backupFile + ".enc"
+
+	// The tests read standard error through a pipe. Progress is only drawn on a
+	// terminal, and a command that succeeds has nothing else to say there.
+	assertQuiet := func(got result) {
+		t.Helper()
+
+		if got.stderr != "" {
+			t.Errorf("standard error holds %q, want nothing", got.stderr)
+		}
+
+		for _, label := range []string{"Scanning", "Deriving key", "Archiving", "Encrypting", "Decrypting", "Extracting"} {
+			if strings.Contains(got.stdout, label) {
+				t.Errorf("standard output holds the progress line %q:\n%s", label, got.stdout)
+			}
+		}
+	}
+
+	assertQuiet(mustRun(t, home, "backup", "-b", backupFile, "--dry-run=false"))
+	assertQuiet(mustRun(t, home, "encrypt", "-b", backupFile, "-p", testPassword))
+	assertQuiet(mustRun(t, home, "decrypt", "-b", encryptedFile, "-p", testPassword))
+	assertQuiet(mustRun(t, newHome(t), "restore", "-b", encryptedFile, "-p", testPassword, "--dry-run=false"))
+	assertQuiet(mustRun(t, home, "backup", "-b", backupFile, "-p", testPassword, "--dry-run=false"))
+}
+
+func TestNoProgress_FlagAndVariable(t *testing.T) {
+	home := newSeededHome(t)
+	backupFile := filepath.Join(t.TempDir(), "backup.zip")
+
+	got := mustRun(t, home, "backup", "--help")
+	assertContains(t, got.stdout, "--no-progress", "MACOS_INSTALL_NO_PROGRESS")
+
+	// The flag is accepted before and after the command.
+	mustRun(t, home, "--no-progress", "backup", "-b", backupFile, "--dry-run=false")
+	mustRun(t, home, "encrypt", "-b", backupFile, "-p", testPassword, "--no-progress")
+
+	if err := os.Remove(backupFile); err != nil {
+		t.Fatalf("remove backup file: %v", err)
+	}
+
+	env := []string{"MACOS_INSTALL_NO_PROGRESS=true"}
+
+	got = run(t, home, env, "decrypt", "-b", backupFile+".enc", "-p", testPassword)
+	if got.exitCode != 0 {
+		t.Fatalf("decrypt exited with %d:\n%s%s", got.exitCode, got.stdout, got.stderr)
+	}
+
+	newMachine := newHome(t)
+
+	got = run(t, newMachine, env, "restore", "-b", backupFile, "--dry-run=false")
+	if got.exitCode != 0 {
+		t.Fatalf("restore exited with %d:\n%s%s", got.exitCode, got.stdout, got.stderr)
+	}
+
+	assertRestored(t, newMachine)
+
+	// A value that is neither true nor false is refused.
+	got = run(t, home, []string{"MACOS_INSTALL_NO_PROGRESS=maybe"}, "backup", "-b", backupFile, "--dry-run=false")
+	if got.exitCode != 1 {
+		t.Errorf("exit code = %d, want 1", got.exitCode)
+	}
+
+	assertContains(t, got.stderr, "MACOS_INSTALL_NO_PROGRESS")
+}
+
+func TestBackupFiles_NoTemporaryFileIsLeftBehind(t *testing.T) {
+	home := newSeededHome(t)
+	backupDir := t.TempDir()
+	backupFile := filepath.Join(backupDir, "backup.zip")
+	encryptedFile := backupFile + ".enc"
+
+	mustRun(t, home, "backup", "-b", backupFile, "--dry-run=false")
+	assertEntries(t, backupDir, "backup.zip")
+
+	mustRun(t, home, "encrypt", "-b", backupFile, "-p", testPassword)
+	assertEntries(t, backupDir, "backup.zip", "backup.zip.enc")
+
+	// Writing a file that exists replaces it, and leaves nothing else.
+	mustRun(t, home, "decrypt", "-b", encryptedFile, "-p", testPassword)
+	mustRun(t, home, "backup", "-b", backupFile, "-p", testPassword, "--dry-run=false")
+	assertEntries(t, backupDir, "backup.zip", "backup.zip.enc")
+
+	if err := os.Remove(backupFile); err != nil {
+		t.Fatalf("remove backup file: %v", err)
+	}
+
+	t.Run("decrypt with the wrong password", func(t *testing.T) {
+		got := run(t, home, nil, "decrypt", "-b", encryptedFile, "-p", "wrong")
+		if got.exitCode != 1 {
+			t.Errorf("exit code = %d, want 1", got.exitCode)
+		}
+
+		assertEntries(t, backupDir, "backup.zip.enc")
+	})
+
+	t.Run("encrypt an encrypted file", func(t *testing.T) {
+		got := run(t, home, nil, "encrypt", "-b", encryptedFile, "-p", testPassword)
+		if got.exitCode != 1 {
+			t.Errorf("exit code = %d, want 1", got.exitCode)
+		}
+
+		assertEntries(t, backupDir, "backup.zip.enc")
+	})
+
+	t.Run("decrypt a damaged file", func(t *testing.T) {
+		// The damage is at the very end, so it is only found once the file
+		// has been decrypted up to there.
+		damaged := []byte(readFile(t, encryptedFile))
+		damaged[len(damaged)-1] ^= 0xff
+
+		if err := os.WriteFile(encryptedFile, damaged, 0o600); err != nil {
+			t.Fatalf("damage the encrypted file: %v", err)
+		}
+
+		got := run(t, home, nil, "decrypt", "-b", encryptedFile, "-p", testPassword)
+		if got.exitCode != 1 {
+			t.Errorf("exit code = %d, want 1", got.exitCode)
+		}
+
+		assertContains(t, got.stderr, "Error:", "backup.zip.enc")
+		assertEntries(t, backupDir, "backup.zip.enc")
+	})
+
+	t.Run("back up into a directory that does not exist", func(t *testing.T) {
+		got := run(t, home, nil, "backup", "-b", filepath.Join(backupDir, "missing", "backup.zip"), "--dry-run=false")
+		if got.exitCode != 1 {
+			t.Errorf("exit code = %d, want 1", got.exitCode)
+		}
+
+		assertEntries(t, backupDir, "backup.zip.enc")
+	})
+}
+
 func TestEnvironmentVariables_SetFlags(t *testing.T) {
 	home := newSeededHome(t)
 	backupFile := filepath.Join(t.TempDir(), "backup.zip")

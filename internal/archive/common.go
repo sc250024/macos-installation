@@ -1,8 +1,9 @@
-// Package archive builds and reads the in-memory ZIP archives that hold a backup.
+// Package archive builds and reads the ZIP archives that hold a backup.
 package archive
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 )
@@ -23,4 +24,13 @@ func validateName(name string) error {
 	}
 
 	return nil
+}
+
+// wrapped returns source as seen through wrap, or source itself without one.
+func wrapped(source io.Reader, wrap WrapFunc) io.Reader {
+	if wrap == nil {
+		return source
+	}
+
+	return wrap(source)
 }

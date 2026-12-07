@@ -21,6 +21,7 @@ func newBackupCmd(run runners, global *globalOptions) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.DryRun = global.dryRun
+			opts.NoProgress = global.noProgress
 			opts.ToolVersion = Version
 
 			return run.backup(cmd.Context(), opts)

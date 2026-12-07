@@ -4,13 +4,16 @@ package backup
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/sc250024/macos-installation/internal/archive"
 	"github.com/sc250024/macos-installation/internal/color"
 	"github.com/sc250024/macos-installation/internal/constants"
 	"github.com/sc250024/macos-installation/internal/filesys"
+	"github.com/sc250024/macos-installation/internal/interrupt"
 	"github.com/sc250024/macos-installation/internal/manifest"
+	"github.com/sc250024/macos-installation/internal/progress"
 )
 
 // Run backs up the default locations and any extra ones into a single file. With
@@ -47,65 +50,67 @@ func (s *Service) Run(ctx context.Context, opts Options) error {
 		return err
 	}
 
-	data, err := s.buildArchive(ctx, locations, opts.ToolVersion)
+	if password == "" {
+		color.FprintYellow(s.writer(), "No password was given, so the backup is not encrypted.")
+	} else {
+		backupFile = encryptedPath(backupFile)
+	}
+
+	// An interrupt is only caught from here on, where there is a partly written
+	// file to remove. Until now it ended the command on the spot, as it has to
+	// while the password is being asked for.
+	ctx, stop := interrupt.Context(ctx)
+	defer stop()
+
+	reporter := s.reporter(opts.NoProgress)
+	defer reporter.Stop()
+
+	// The files are listed before the backup file is created, so that a backup
+	// written into one of its own locations does not archive itself.
+	backup, err := scan(locations, reporter)
 	if err != nil {
 		return err
 	}
 
-	return s.write(backupFile, data, password)
-}
+	backup.password = password
+	backup.toolVersion = opts.ToolVersion
 
-// buildArchive returns a ZIP archive holding every file beneath locations, and
-// the manifest that describes them.
-func (s *Service) buildArchive(ctx context.Context, locations []string, toolVersion string) ([]byte, error) {
-	homeDir := s.Env.HomeDir()
-
-	files, err := filesys.RecursiveFileList(locations)
+	err = s.Files.WriteAtomic(backupFile, constants.BackupFilePerm, func(dst io.Writer) error {
+		return s.write(ctx, dst, backup, reporter)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("list files to back up: %w", err)
+		return fmt.Errorf("write backup: %w", err)
 	}
 
-	builder := archive.NewBuilder()
+	color.FprintGreenf(s.writer(), "Backup written to '%s'\n", backupFile)
+
+	return nil
+}
+
+// addFiles archives files, reading each of them through wrap, and returns
+// their digests by archive path.
+func (s *Service) addFiles(
+	builder *archive.Builder, files []string, wrap archive.WrapFunc,
+) (map[string]string, error) {
+	homeDir := s.Env.HomeDir()
 	digests := make(map[string]string, len(files))
 
 	for _, file := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("backup interrupted: %w", err)
-		}
-
 		location, err := manifest.NewLocation(file, homeDir)
 		if err != nil {
 			return nil, fmt.Errorf("describe %s: %w", file, err)
 		}
 
-		digest, err := builder.AddFile(location.ArchivePath(), file)
+		// The error names the file already.
+		digest, err := builder.AddFile(location.ArchivePath(), file, wrap)
 		if err != nil {
-			return nil, fmt.Errorf("archive %s: %w", file, err)
+			return nil, fmt.Errorf("add file: %w", err)
 		}
 
 		digests[location.ArchivePath()] = digest
 	}
 
-	document, err := s.newManifest(locations, digests, toolVersion)
-	if err != nil {
-		return nil, err
-	}
-
-	encoded, err := manifest.Marshal(document)
-	if err != nil {
-		return nil, fmt.Errorf("build manifest: %w", err)
-	}
-
-	if err := builder.AddBytes(constants.ManifestFileName, encoded); err != nil {
-		return nil, fmt.Errorf("archive manifest: %w", err)
-	}
-
-	data, err := builder.Bytes()
-	if err != nil {
-		return nil, fmt.Errorf("finish backup: %w", err)
-	}
-
-	return data, nil
+	return digests, nil
 }
 
 // newManifest describes a backup of locations, whose files have the given digests.
@@ -136,25 +141,86 @@ func (s *Service) newManifest(
 	}, nil
 }
 
-// write stores the archive at backupFile, encrypting it first when there is a password.
-func (s *Service) write(backupFile string, data []byte, password string) error {
-	if password == "" {
-		color.FprintYellow(s.writer(), "No password was given, so the backup is not encrypted.")
-	} else {
-		encrypted, err := s.Cipher.Encrypt(data, password)
-		if err != nil {
-			return fmt.Errorf("encrypt backup: %w", err)
-		}
-
-		data = encrypted
-		backupFile = encryptedPath(backupFile)
+// write sends the backup to dst, encrypting it first when there is a password.
+func (s *Service) write(ctx context.Context, dst io.Writer, backup contents, reporter *progress.Reporter) error {
+	if backup.password == "" {
+		return s.writeArchive(ctx, dst, backup, reporter)
 	}
 
-	if err := s.Files.WriteFile(backupFile, data, constants.BackupFilePerm); err != nil {
-		return fmt.Errorf("write backup: %w", err)
+	phase := reporter.Start(progress.LabelDerivingKey, 0)
+
+	encrypted, err := s.Cipher.Encrypt(dst, backup.password)
+	if err != nil {
+		return fmt.Errorf("encrypt backup: %w", err)
 	}
 
-	color.FprintGreenf(s.writer(), "Backup written to '%s'\n", backupFile)
+	phase.Done()
+
+	if err := s.writeArchive(ctx, encrypted, backup, reporter); err != nil {
+		return err
+	}
+
+	// Closing is what encrypts the last of the archive.
+	if err := encrypted.Close(); err != nil {
+		return fmt.Errorf("encrypt backup: %w", err)
+	}
 
 	return nil
+}
+
+// writeArchive sends dst a ZIP archive holding the files of the backup, and
+// the manifest that describes them. It stops when ctx is cancelled.
+func (s *Service) writeArchive(
+	ctx context.Context, dst io.Writer, backup contents, reporter *progress.Reporter,
+) error {
+	phase := reporter.Start(progress.LabelArchiving, backup.size)
+	builder := archive.NewBuilder(dst)
+
+	digests, err := s.addFiles(builder, backup.files, func(source io.Reader) io.Reader {
+		return phase.Reader(ctx, source)
+	})
+	if err != nil {
+		return err
+	}
+
+	document, err := s.newManifest(backup.locations, digests, backup.toolVersion)
+	if err != nil {
+		return err
+	}
+
+	encoded, err := manifest.Marshal(document)
+	if err != nil {
+		return fmt.Errorf("build manifest: %w", err)
+	}
+
+	if err := builder.AddBytes(constants.ManifestFileName, encoded); err != nil {
+		return fmt.Errorf("archive manifest: %w", err)
+	}
+
+	if err := builder.Close(); err != nil {
+		return fmt.Errorf("finish backup: %w", err)
+	}
+
+	phase.Done()
+
+	return nil
+}
+
+// scan lists the files beneath locations, and adds up their sizes.
+func scan(locations []string, reporter *progress.Reporter) (contents, error) {
+	phase := reporter.Start(progress.LabelScanning, 0)
+
+	files, err := filesys.RecursiveFileList(locations)
+	if err != nil {
+		return contents{}, fmt.Errorf("list files to back up: %w", err)
+	}
+
+	size, err := filesys.TotalSize(files)
+	if err != nil {
+		return contents{}, fmt.Errorf("measure files to back up: %w", err)
+	}
+
+	phase.Done()
+
+	return contents{files: files, locations: locations, size: size}, nil
 }

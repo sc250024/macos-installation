@@ -11,7 +11,7 @@ import (
 var decryptLong string
 
 // newDecryptCmd builds the decrypt command.
-func newDecryptCmd(run runners) *cobra.Command {
+func newDecryptCmd(run runners, global *globalOptions) *cobra.Command {
 	var opts decrypt.Options
 
 	cmd := &cobra.Command{
@@ -20,6 +20,8 @@ func newDecryptCmd(run runners) *cobra.Command {
 		Long:  decryptLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts.NoProgress = global.noProgress
+
 			return run.decrypt(cmd.Context(), opts)
 		},
 	}

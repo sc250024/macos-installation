@@ -11,7 +11,7 @@ import (
 var encryptLong string
 
 // newEncryptCmd builds the encrypt command.
-func newEncryptCmd(run runners) *cobra.Command {
+func newEncryptCmd(run runners, global *globalOptions) *cobra.Command {
 	var opts encrypt.Options
 
 	cmd := &cobra.Command{
@@ -20,6 +20,8 @@ func newEncryptCmd(run runners) *cobra.Command {
 		Long:  encryptLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts.NoProgress = global.noProgress
+
 			return run.encrypt(cmd.Context(), opts)
 		},
 	}
