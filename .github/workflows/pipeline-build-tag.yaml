@@ -40,7 +40,7 @@ jobs:
         run: |
           gotestsum --format github-actions --junitfile TestResults.xml -- -race -count=1 -parallel=10 ./...
       - name: Publish Unit test results
-        uses: step-security/action-junit-report@ad689e2519ae786be0701ec51cbeb3642d17576a # v6.4.2
+        uses: step-security/action-junit-report@429e2bf58d3b5a598d35e4a37e9a84b6e8c1cd06 # v6.7.1
         if: success() || failure()
         with:
           check_name: "Report: Unit Tests"
